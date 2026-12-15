@@ -1,0 +1,18 @@
+name: Build unsigned IPA
+on: { workflow_dispatch: {} }
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: Corvelis/irodori-tts-coreml, ref: v0.3.1 }
+      - name: Build
+        run: |
+          xcodebuild -project Examples/IrodoriV5Trial.xcodeproj -scheme IrodoriV5Trial -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath build build
+      - name: Package IPA
+        run: |
+          APP=$(find build -name '*.app' -path '*Release-iphoneos*' | head -1)
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -r SeraphiVoice-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: SeraphiVoice-unsigned, path: SeraphiVoice-unsigned.ipa }
