@@ -2,15 +2,10 @@ name: Build unsigned IPA
 on: { workflow_dispatch: {} }
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with: { repository: Corvelis/irodori-tts-coreml, ref: v0.3.1 }
-      - name: Select Xcode 26
-        run: |
-          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
-          xcodebuild -version
       - name: Patch V5Tokenizer
         run: |
           python3 - <<'PY'
