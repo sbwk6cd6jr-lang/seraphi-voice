@@ -11,6 +11,15 @@ jobs:
           XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
           xcodebuild -version
+      - name: Patch V5Tokenizer
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('Sources/IrodoriTTSV5/V5Tokenizer.swift')
+          s = p.read_text()
+          assert 'source[first.start..<last.end]' in s
+          p.write_text(s.replace('source[first.start..<last.end]', 'String(source[first.start..<last.end])'))
+          PY
       - name: Build
         run: |
           xcodebuild -project Examples/IrodoriV5Trial.xcodeproj -scheme IrodoriV5Trial -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath build build
