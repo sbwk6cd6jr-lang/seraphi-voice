@@ -2,10 +2,15 @@ name: Build unsigned IPA
 on: { workflow_dispatch: {} }
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with: { repository: Corvelis/irodori-tts-coreml, ref: v0.3.1 }
+      - name: Select Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
+          xcodebuild -version
       - name: Build
         run: |
           xcodebuild -project Examples/IrodoriV5Trial.xcodeproj -scheme IrodoriV5Trial -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath build build
