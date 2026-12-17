@@ -2,26 +2,38 @@ name: Build unsigned IPA
 on: { workflow_dispatch: {} }
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-        with: { repository: Corvelis/irodori-tts-coreml, ref: v0.3.1 }
+      - uses: actions/checkout@v4
+        with: { repository: Corvelis/irodori-tts-coreml, ref: v0.3.1, path: irodori-tts-coreml }
+      - name: Select Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
+          xcodebuild -version
       - name: Patch V5Tokenizer
         run: |
           python3 - <<'PY'
           import pathlib
-          p = pathlib.Path('Sources/IrodoriTTSV5/V5Tokenizer.swift')
+          p = pathlib.Path('irodori-tts-coreml/Sources/IrodoriTTSV5/V5Tokenizer.swift')
           s = p.read_text()
           assert 'source[first.start..<last.end]' in s
           p.write_text(s.replace('source[first.start..<last.end]', 'String(source[first.start..<last.end])'))
           PY
+      - name: Apply Seraphi link patch
+        run: python3 apply_seraphi_link.py irodori-tts-coreml
+      - name: Verify bundle ID unchanged
+        run: |
+          grep -q "PRODUCT_BUNDLE_IDENTIFIER = app.stackchan.pet.irodoriv5trial;" \
+            irodori-tts-coreml/Examples/IrodoriV5Trial.xcodeproj/project.pbxproj
       - name: Build
         run: |
-          xcodebuild -project Examples/IrodoriV5Trial.xcodeproj -scheme IrodoriV5Trial -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath build build
+          xcodebuild -project irodori-tts-coreml/Examples/IrodoriV5Trial.xcodeproj -scheme IrodoriV5Trial -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath build build
       - name: Package IPA
         run: |
           APP=$(find build -name '*.app' -path '*Release-iphoneos*' | head -1)
           mkdir -p Payload && cp -R "$APP" Payload/
-          zip -r SeraphiVoice-unsigned.ipa Payload
+          zip -r SeraphiVoice-linked-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
-        with: { name: SeraphiVoice-unsigned, path: SeraphiVoice-unsigned.ipa }
+        with: { name: SeraphiVoice-linked-unsigned, path: SeraphiVoice-linked-unsigned.ipa }
