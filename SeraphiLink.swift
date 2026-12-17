@@ -72,18 +72,26 @@ final class SeraphiLinkController: ObservableObject {
     // cannot appear in default-value expression of property").
     // This initializer only reads UserDefaults/Keychain and sets
     // Sendable stored values; every use after creation is on MainActor.
-    nonisolated init() {
-        let defaults = UserDefaults.standard
-        let enabledValue = defaults.bool(forKey: Keys.enabled)
-        serverURL = defaults.string(forKey: Keys.serverURL) ?? ""
-        passphrase = KeychainPassphrase.load() ?? ""
-        enabled = enabledValue
-        seenIDs = defaults.stringArray(forKey: Keys.seenIDs) ?? []
-        status = enabledValue ? "つながる準備をしてるよ…" : "今は止まってるよ。つながりたい時にオンにしてね。"
-    }
+    // Stored properties are MainActor-isolated, so a nonisolated init
+    // must not touch them (compile error). Defaults above cover the
+    // initial state; persisted settings load in attach(), which runs
+    // on MainActor.
+    nonisolated init() {}
+
+    private var settingsLoaded = false
 
     func attach(model: TrialViewModel) {
         self.model = model
+        if !settingsLoaded {
+            settingsLoaded = true
+            let defaults = UserDefaults.standard
+            serverURL = defaults.string(forKey: Keys.serverURL) ?? ""
+            passphrase = KeychainPassphrase.load() ?? ""
+            enabled = defaults.bool(forKey: Keys.enabled)
+            seenIDs = defaults.stringArray(forKey: Keys.seenIDs) ?? []
+            status = enabled ? "つながる準備をしてるよ…" : "今は止まってるよ。つながりたい時にオンにしてね。"
+        }
+        updateRunning()
     }
 
     // MARK: - Settings
