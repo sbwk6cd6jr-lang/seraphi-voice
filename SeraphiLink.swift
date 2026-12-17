@@ -43,10 +43,10 @@ final class SeraphiLinkController: ObservableObject {
     static let approvedStyle = "澄んでクリアな少年寄りの青年声。穏やかで落ち着いた話し方。"
     static let defaultSeed = "11"
 
-    @Published var serverURL: String
-    @Published var passphrase: String
-    @Published private(set) var enabled: Bool
-    @Published private(set) var status: String
+    @Published var serverURL = ""
+    @Published var passphrase = ""
+    @Published private(set) var enabled = false
+    @Published private(set) var status = "今は止まってるよ。つながりたい時にオンにしてね。"
     @Published private(set) var lastSpokenText: String?
     @Published private(set) var isPolling = false
 
@@ -57,7 +57,7 @@ final class SeraphiLinkController: ObservableObject {
     private var speaking = false
     private var pendingAckID: String?
     private var failureCounts: [String: Int] = [:]
-    private var seenIDs: [String]
+    private var seenIDs: [String] = []
 
     private enum Keys {
         static let serverURL = "seraphiLinkServerURL"
@@ -65,13 +65,21 @@ final class SeraphiLinkController: ObservableObject {
         static let seenIDs = "seraphiLinkSeenIDs"
     }
 
-    init() {
+    // Nonisolated because TrialView creates this controller in a
+    // @StateObject default-value expression, which is a nonisolated
+    // context: calling a MainActor-isolated initializer there is a
+    // compile error ("Expression requiring global actor 'MainActor'
+    // cannot appear in default-value expression of property").
+    // This initializer only reads UserDefaults/Keychain and sets
+    // Sendable stored values; every use after creation is on MainActor.
+    nonisolated init() {
         let defaults = UserDefaults.standard
+        let enabledValue = defaults.bool(forKey: Keys.enabled)
         serverURL = defaults.string(forKey: Keys.serverURL) ?? ""
         passphrase = KeychainPassphrase.load() ?? ""
-        enabled = defaults.bool(forKey: Keys.enabled)
+        enabled = enabledValue
         seenIDs = defaults.stringArray(forKey: Keys.seenIDs) ?? []
-        status = enabled ? "つながる準備をしてるよ…" : "今は止まってるよ。つながりたい時にオンにしてね。"
+        status = enabledValue ? "つながる準備をしてるよ…" : "今は止まってるよ。つながりたい時にオンにしてね。"
     }
 
     func attach(model: TrialViewModel) {
@@ -305,7 +313,7 @@ final class SeraphiLinkController: ObservableObject {
         }
         var url = base
         for component in path {
-            url.appendPathComponent(component)
+            url = url.appendingPathComponent(component)
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -388,7 +396,8 @@ private enum KeychainPassphrase {
 
 // MARK: - Settings UI
 
-@MainActor
+// Not @MainActor: View.body is already MainActor-isolated, and keeping
+// the memberwise initializer nonisolated matches the other trial views.
 struct SeraphiLinkView: View {
     @ObservedObject var model: TrialViewModel
     @ObservedObject var link: SeraphiLinkController
