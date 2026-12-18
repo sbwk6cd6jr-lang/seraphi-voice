@@ -117,6 +117,26 @@ def patch_view_model(path: pathlib.Path) -> None:
         try startPlayback(clip.url)
         history.record(rtf: result.metrics.rtf, total: result.metrics.totalRTF)
     }
+
+    /// Synthesize for SeraphiCall's localhost request and return WAV data
+    /// (48kHz mono PCM16) without playing it here; SeraphiCall plays it.
+    func synthesizeWAVData(text: String, style: String, seed: String) async throws -> Data {
+        guard ready else { throw IrodoriV5Error.input("モデルがまだ用意できてないよ。") }
+        guard !busy else { throw IrodoriV5Error.input("今ほかの声を作ってるよ。") }
+        guard selectedReference != nil else { throw IrodoriV5Error.input("参照音声が選ばれてないよ。") }
+        activity = "SeraphiCallの声を合成中…"
+        status = nil
+        defer { activity = nil; refreshModels() }
+        let request = try makeRequest(text: text, style: style, seed: seed, reference: selectedReference)
+        let result = try await engine.synthesize(request)
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("seraphicall-\\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try result.writeWAV(to: tmp)
+        metrics = result.metrics
+        history.record(rtf: result.metrics.rtf, total: result.metrics.totalRTF)
+        return try Data(contentsOf: tmp)
+    }
 """,
         "TrialViewModel.play",
     )
@@ -232,6 +252,13 @@ def main() -> int:
         print("SeraphiLink.swift next to this script does not look like the link source")
         return 1
 
+    info = app_dir / "Info-iOS.plist"
+    if info.is_file():
+        t = info.read_text(encoding="utf-8")
+        if "UIBackgroundModes" not in t:
+            t = t.replace("</dict>", "    <key>UIBackgroundModes</key>\n    <array><string>audio</string></array>\n</dict>", 1)
+            info.write_text(t, encoding="utf-8")
+            print("  Info-iOS.plist: background audio added")
     print(f"Applying Seraphi link to {root}")
     shutil.copyfile(source, app_dir / "SeraphiLink.swift")
     print("  SeraphiLink.swift: copied")

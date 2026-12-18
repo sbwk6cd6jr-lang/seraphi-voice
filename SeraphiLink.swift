@@ -91,6 +91,8 @@ final class SeraphiLinkController: ObservableObject {
             seenIDs = defaults.stringArray(forKey: Keys.seenIDs) ?? []
             status = enabled ? "つながる準備をしてるよ…" : "今は止まってるよ。つながりたい時にオンにしてね。"
         }
+        SeraphiLocalServer.shared.onStatus = { [weak self] in self?.status = $0 }
+        SeraphiLocalServer.shared.start(model: model)
         updateRunning()
     }
 
@@ -466,5 +468,158 @@ struct SeraphiLinkView: View {
             }
         }
         .navigationTitle("セラフィ連携")
+    }
+}
+
+// MARK: - Localhost generation server for SeraphiCall (0.7.3+)
+//
+// SeraphiCall does not synthesize. This app is the generator: it listens on
+// 127.0.0.1:8768, GET /health -> 200, POST /synthesize {text, seed} ->
+// WAV 48kHz mono PCM16. A silent background-audio loop keeps this app
+// alive while SeraphiCall is in the foreground (UIBackgroundModes=audio).
+
+import Network
+import AVFoundation
+
+@MainActor
+final class SeraphiLocalServer {
+    static let shared = SeraphiLocalServer()
+    private var listener: NWListener?
+    private weak var model: TrialViewModel?
+    private var silentPlayer: AVAudioPlayer?
+    private var busy = false
+    var onStatus: ((String) -> Void)?
+
+    func start(model: TrialViewModel) {
+        self.model = model
+        startSilentLoop()
+        guard listener == nil else { return }
+        do {
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(
+                host: "127.0.0.1", port: 8768)
+            let listener = try NWListener(using: params)
+            listener.newConnectionHandler = { [weak self] conn in
+                Task { @MainActor in self?.handle(conn) }
+            }
+            listener.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor in
+                    if case .ready = state {
+                        self?.onStatus?("生成サーバー待機中（127.0.0.1:8768）")
+                    }
+                }
+            }
+            listener.start(queue: .main)
+            self.listener = listener
+        } catch {
+            onStatus?("生成サーバーを始められなかったよ: \(error.localizedDescription)")
+        }
+    }
+
+    private func startSilentLoop() {
+        #if os(iOS)
+        guard silentPlayer == nil else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+        try? session.setActive(true)
+        // 1 second of silence, looped, inaudible; keeps background audio alive.
+        var wav = Data()
+        let rate = 8000, count = rate
+        func u32(_ v: UInt32) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: UInt16) { var x = v.littleEndian; wav.append(Data(bytes: &x, count: 2)) }
+        wav.append(Data("RIFF".utf8)); u32(UInt32(36 + count * 2))
+        wav.append(Data("WAVEfmt ".utf8)); u32(16); u16(1); u16(1)
+        u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        wav.append(Data("data".utf8)); u32(UInt32(count * 2))
+        wav.append(Data(count: count * 2))
+        silentPlayer = try? AVAudioPlayer(data: wav)
+        silentPlayer?.numberOfLoops = -1
+        silentPlayer?.volume = 0
+        silentPlayer?.play()
+        #endif
+    }
+
+    private func handle(_ conn: NWConnection) {
+        conn.start(queue: .main)
+        receive(conn, buffer: Data())
+    }
+
+    private func receive(_ conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            Task { @MainActor in
+                guard let self else { conn.cancel(); return }
+                var buf = buffer
+                if let data { buf.append(data) }
+                if let request = Self.parse(buf) {
+                    await self.respond(conn, request: request)
+                } else if isComplete || error != nil || buf.count > 1_000_000 {
+                    conn.cancel()
+                } else {
+                    self.receive(conn, buffer: buf)
+                }
+            }
+        }
+    }
+
+    private struct Request { let method: String; let path: String; let body: Data }
+
+    private static func parse(_ buf: Data) -> Request? {
+        guard let headerEnd = buf.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let header = String(decoding: buf[..<headerEnd.lowerBound], as: UTF8.self)
+        let lines = header.split(separator: "\r\n")
+        guard let first = lines.first else { return nil }
+        let parts = first.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        var length = 0
+        for line in lines.dropFirst() {
+            if line.lowercased().hasPrefix("content-length:") {
+                length = Int(line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces) ?? "0") ?? 0
+            }
+        }
+        let bodyStart = headerEnd.upperBound
+        guard buf.count - bodyStart >= length else { return nil }
+        return Request(method: String(parts[0]), path: String(parts[1]),
+                       body: Data(buf[bodyStart..<bodyStart + length]))
+    }
+
+    private func respond(_ conn: NWConnection, request: Request) async {
+        func send(_ status: String, _ type: String, _ body: Data) {
+            var head = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\n"
+            head += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            conn.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+        }
+        if request.method == "GET" && request.path == "/health" {
+            let ready = model?.ready == true && model?.selectedReference != nil
+            send(ready ? "200 OK" : "503 Service Unavailable",
+                 "application/json", Data("{\"ok\":\(ready)}".utf8))
+            return
+        }
+        guard request.method == "POST" && request.path == "/synthesize" else {
+            send("404 Not Found", "text/plain", Data("not found".utf8)); return
+        }
+        guard let model, !busy else {
+            send("503 Service Unavailable", "text/plain", Data("busy".utf8)); return
+        }
+        struct Body: Decodable { let text: String; let seed: UInt32? }
+        guard let body = try? JSONDecoder().decode(Body.self, from: request.body),
+              !body.text.isEmpty else {
+            send("400 Bad Request", "text/plain", Data("bad body".utf8)); return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let wav = try await model.synthesizeWAVData(
+                text: body.text,
+                style: SeraphiLinkController.approvedStyle,
+                seed: body.seed.map { String($0) } ?? SeraphiLinkController.defaultSeed)
+            onStatus?("SeraphiCallへ声を渡したよ")
+            send("200 OK", "audio/wav", wav)
+        } catch {
+            onStatus?("生成に失敗したよ: \(error.localizedDescription)")
+            send("500 Internal Server Error", "text/plain",
+                 Data(error.localizedDescription.utf8))
+        }
     }
 }
